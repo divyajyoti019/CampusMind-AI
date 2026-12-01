@@ -390,7 +390,58 @@ def _render_analytics_tab(role: str) -> None:
         st.caption("The detailed student watchlist and CSV export are for Faculty / Administrator.")
 
 
+def _render_evaluation_page() -> None:
+    """Hidden Milestone 3 page (open the app URL with ?eval=1)."""
+    import json
+
+    import pandas as pd
+
+    from modules.evaluation import EVAL_CASES, PROMPT_VERSIONS, run_evaluation, summarise
+
+    st.title("Prompt evaluation: Milestone 1 baseline vs final")
+    st.caption(
+        f"{len(EVAL_CASES)} test inputs × {len(PROMPT_VERSIONS)} prompt versions, same retrieved "
+        "handbook excerpts, temperature 0. Scores are automatic: accuracy (expected facts, correct "
+        "refusal, no invented details) and citations ([Source, Page X] on retrieved pages)."
+    )
+    versions = st.multiselect("Prompt versions", list(PROMPT_VERSIONS), default=list(PROMPT_VERSIONS))
+    if st.button("Run evaluation", type="primary", disabled=not versions):
+        _auto_build_index()
+        status = st.empty()
+        try:
+            rows = run_evaluation(get_rag_assistant(), versions=versions,
+                                  progress=lambda msg: status.caption(f"Running {msg}..."))
+        except Exception as exc:  # show the configuration or API problem plainly
+            st.error(f"Evaluation failed: {exc}")
+            return
+        status.empty()
+        st.session_state.eval_rows = rows
+    rows = st.session_state.get("eval_rows")
+    if not rows:
+        return
+    summary = summarise(rows)
+    st.subheader("Average scores (out of 10)")
+    st.dataframe(pd.DataFrame(summary).T, use_container_width=True)
+    table = pd.DataFrame(rows)
+    wide = table.pivot_table(index=["id", "kind", "question"], columns="version", values="score", aggfunc="first")
+    st.subheader("Score per test input")
+    st.dataframe(wide.reset_index(), use_container_width=True, hide_index=True)
+    st.subheader("Outputs")
+    for row in rows:
+        with st.expander(f"{row['id']} · {row['version']} · score {row['score']}/10"):
+            st.write(row["question"])
+            st.code(row["output"] or "(empty)", language=None)
+            st.caption(f"Accuracy {row['accuracy']}/10 ({row['accuracy_reason']}); citations "
+                       f"{row['citations']}/10 ({row['citation_reason']}); retrieved pages "
+                       f"{', '.join(row['retrieved_pages']) or 'none'}; {row['latency_s']} s")
+    st.download_button("Download results (JSON)", json.dumps({"summary": summary, "rows": rows}, indent=1,
+                       ensure_ascii=False), file_name="m3_evaluation_results.json", mime="application/json")
+
+
 def main() -> None:
+    if st.query_params.get("eval") == "1":
+        _render_evaluation_page()
+        return
     role, selected_prompt = _render_sidebar()
     if selected_prompt:
         st.session_state.pending_query = selected_prompt
